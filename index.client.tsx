@@ -1,0 +1,57 @@
+import { useComposer, useRpc, type PluginClientContext } from "@getpaseo/plugin/client";
+import { Toggle } from "@getpaseo/plugin/client/ui";
+import { AGENT_KEY, DAYBREAK_KEY, PENDING_KEY, ERROR_KEY, enabled, toggleDaybreak } from "./shared/daybreak";
+
+function Daybreak() {
+  const composer = useComposer();
+  const toggle = useRpc(toggleDaybreak);
+  const id = composer.agent.metadata[AGENT_KEY];
+  if (composer.agent.provider !== "codex") return null;
+  return (
+    <Toggle
+      title={composer.agent.metadata[PENDING_KEY] === true ? "Daybreak (next turn)" : composer.agent.metadata[ERROR_KEY] ? "Daybreak (support not confirmed)" : "Daybreak"}
+      icon="Sunrise"
+      value={enabled(composer.agent.metadata)}
+      disabled={composer.context === "agent" && typeof id !== "string"}
+      onValueChange={async ({ value }) => {
+        if (composer.context === "agent" && typeof id === "string") {
+          await toggle({ agentId: id, value });
+        } else {
+          await composer.setMetadata({ [DAYBREAK_KEY]: value });
+        }
+      }}
+    />
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  const remove = client.addComposerItem({ id: "daybreak", Component: Daybreak });
+  const removeCommand = client.addSlashCommand({
+    name: "daybreak",
+    description: "Turn Daybreak on or off for this Codex chat",
+    argumentHint: "[on|off]",
+    context: "agent",
+    async onSubmit({ agent, args, rpc }) {
+      const argument = args.trim().toLowerCase();
+      if (argument && argument !== "on" && argument !== "off") throw new Error("Use /daybreak on or /daybreak off.");
+      await rpc(toggleDaybreak, { agentId: agent.id, value: argument ? argument === "on" : !enabled(agent.metadata) });
+    },
+  });
+  const lifetime = new AbortController();
+  // The composer API has no agent id; save it to target the chat that owns the control.
+  void client.paseo.agents.list({ subscribe: {}, signal: lifetime.signal }).then(({ subscription }) => {
+    const register = (agent: { id: string; provider: string; metadata?: Record<string, unknown> }) => {
+      if (agent.provider !== "codex" || agent.metadata?.[AGENT_KEY] === agent.id) return;
+      void client.paseo.agents.ref(agent.id).setMetadata({
+        [AGENT_KEY]: agent.id,
+      }).catch((error) => console.error("Could not initialize Daybreak control", error));
+    };
+    subscription.subscribe({
+      snapshot: ({ entries }) => { for (const { agent } of entries) register(agent); },
+      update: (message) => {
+        if (message.type === "agent_update" && message.payload.kind === "upsert") register(message.payload.agent);
+      },
+    });
+  }).catch((error) => { if (!lifetime.signal.aborted) console.error("Could not observe Codex chats", error); });
+  return () => { lifetime.abort(); remove(); removeCommand(); };
+}

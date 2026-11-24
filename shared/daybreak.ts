@@ -1,0 +1,22 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+export const DAYBREAK_KEY = "paseo-daybreak.enabled";
+export const AGENT_KEY = "paseo-daybreak.agentId";
+export const PENDING_KEY = "paseo-daybreak.pending";
+export const ERROR_KEY = "paseo-daybreak.error";
+
+export function isDaybreakUnsupported(message: string): boolean {
+  return /daybreak[^\n]*(?:could not be confirmed|not supported|unsupported|does not support|not compatible)/i.test(message);
+}
+
+// Existing chats inherit the enabled setting present when this plugin was installed.
+export function enabled(metadata: Readonly<Record<string, unknown>>): boolean {
+  return typeof metadata[DAYBREAK_KEY] === "boolean" ? metadata[DAYBREAK_KEY] : true;
+}
+
+export const toggleDaybreak = defineRpc({
+  name: "daybreak.toggle",
+  input: z.object({ agentId: z.string().min(1), value: z.boolean() }),
+  output: z.object({}),
+});

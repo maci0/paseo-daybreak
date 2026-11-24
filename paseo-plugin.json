@@ -1,0 +1,9 @@
+{
+  "id": "paseo-daybreak",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.16.1"
+  },
+  "name": "Codex Daybreak",
+  "description": "A Daybreak toggle in the composer, saved separately for each Codex chat."
+}
