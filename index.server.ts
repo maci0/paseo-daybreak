@@ -34,10 +34,11 @@ export default function contribute(server: PluginServerContext) {
 
   server.addHook("agent.open.before", async ({ request }) => {
     if (request.provider !== "codex") return;
-    applied.set(request.agentId, enabled(request.metadata));
+    const value = enabled(request.metadata);
+    applied.set(request.agentId, value);
     return {
       ...request,
-      env: { ...request.env, PASEO_DAYBREAK: String(enabled(request.metadata)) },
+      env: { ...request.env, PASEO_DAYBREAK: String(value) },
     };
   });
 
@@ -47,7 +48,15 @@ export default function contribute(server: PluginServerContext) {
     try {
       const agent = paseo.agents.ref(agentId);
       await agent.refresh();
-      if (agent.current()?.provider !== "codex") throw new Error("Daybreak requires Codex.");
+      const current = agent.current();
+      if (current?.provider !== "codex") throw new Error("Daybreak requires Codex.");
+      const metadata = current.metadata;
+      if (
+        metadata?.[DAYBREAK_KEY] === value &&
+        metadata[PENDING_KEY] == null &&
+        metadata[ERROR_KEY] == null &&
+        applied.get(agentId) === value
+      ) return {};
       await agent.setMetadata({ [DAYBREAK_KEY]: value, [PENDING_KEY]: true, [ERROR_KEY]: null });
       // Running turns keep their process; the turn-end hook applies the latest saved choice.
       await applyPending(agentId, paseo);
