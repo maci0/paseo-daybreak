@@ -58,8 +58,9 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
+    if (agent.provider !== "codex" || changing.has(agent.id)) return;
     const unsupported = outcome.kind === "failed" && isDaybreakUnsupported(outcome.error.message);
-    if (agent.provider !== "codex" || (!unsupported && agent.metadata[PENDING_KEY] !== true) || changing.has(agent.id)) return;
+    if (!unsupported && agent.metadata[PENDING_KEY] !== true) return;
     changing.add(agent.id);
     try {
       if (unsupported) {
