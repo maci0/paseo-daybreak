@@ -1,5 +1,6 @@
 {
   "id": "paseo-daybreak",
+  "icon": "assets/icon.png",
   "media": [],
   "requirements": {
     "paseo": ">=0.16.1"

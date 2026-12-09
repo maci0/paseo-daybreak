@@ -1,9 +1,10 @@
 {
   "name": "paseo-daybreak",
   "private": true,
-  "version": "0.1.3",
+  "version": "0.1.4",
   "files": [
     "paseo-plugin.json",
+    "assets/",
     "OVERVIEW.md",
     "OVERVIEW.*.md",
     "index.client.ts",
