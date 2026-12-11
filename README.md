@@ -1,4 +1,9 @@
-# Codex Daybreak for Paseo
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <img src="docs/logo-light.svg" alt="Codex Daybreak for Paseo" width="420">
+  </picture>
+</h1>
 
 Adds a Daybreak toggle to the Codex composer and remembers the choice for each chat. See [OVERVIEW.md](OVERVIEW.md) for behavior and compatibility.
 
