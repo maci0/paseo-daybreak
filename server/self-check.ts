@@ -1,7 +1,8 @@
 /// <reference types="node" />
 import assert from "node:assert/strict";
+import { sessionHome } from "../tests/session";
 import contribute from "../index.server";
-import { DAYBREAK_KEY, PENDING_KEY, ERROR_KEY, enabled, isDaybreakUnsupported } from "../shared/daybreak";
+import { DAYBREAK_KEY, ELIGIBLE_KEY, UNSUPPORTED_MODELS_KEY, PENDING_KEY, ERROR_KEY, enabled, isDaybreakUnsupported } from "../shared/daybreak";
 
 const hooks = new Map<string, Function>();
 let toggle: Function;
@@ -10,28 +11,32 @@ contribute({
   handle: (_contract: unknown, handler: Function) => { toggle = handler; },
 } as never);
 
+const { env } = sessionHome();
 assert.equal(enabled({}), true);
 assert.equal(enabled({ [DAYBREAK_KEY]: false }), false);
 for (const value of [false, true]) {
-  const persisted = JSON.parse(JSON.stringify({ [DAYBREAK_KEY]: value }));
+  const persisted = JSON.parse(JSON.stringify({ [DAYBREAK_KEY]: value, [ELIGIBLE_KEY]: true, [UNSUPPORTED_MODELS_KEY]: ["other"] }));
   for (const reason of ["create", "resume", "refresh", "import"]) {
     const result = await hooks.get("agent.open.before")!({ request: {
-      provider: "codex", metadata: persisted, reason, env: { CODEX_HOME: "/account", OTHER: "kept" },
-    } });
-    assert.deepEqual(result.env, { CODEX_HOME: "/account", OTHER: "kept", PASEO_DAYBREAK: String(value) });
+      provider: "codex", metadata: persisted, reason, env: { ...env, OTHER: "kept" },
+    } }, {});
+    assert.deepEqual(result.env, { ...env, OTHER: "kept", PASEO_DAYBREAK: String(value), PASEO_DAYBREAK_LOGIN: result.env.PASEO_DAYBREAK_LOGIN });
+    assert.equal(!!result.env.PASEO_DAYBREAK_LOGIN, value);
   }
 }
-assert.equal(await hooks.get("agent.open.before")!({ request: { provider: "claude" } }), undefined);
+assert.equal(await hooks.get("agent.open.before")!({ request: { provider: "claude" } }, {}), undefined);
 let status = "running";
 const calls: string[] = [];
-let metadata: Record<string, unknown> = {};
+let metadata: Record<string, unknown> = { [DAYBREAK_KEY]: false };
 const agent = {
   refresh: async () => {}, current: () => ({ provider: "codex" }), get status() { return status; },
   get metadata() { return metadata; },
   setMetadata: async (patch: Record<string, unknown>) => { metadata = { ...metadata, ...patch }; calls.push(JSON.stringify(patch)); },
-  reload: async () => { calls.push("reload"); },
+  reload: async () => { calls.push("reload"); await open(); },
 };
 const context = { paseo: { agents: { ref: () => agent } } };
+const open = () => hooks.get("agent.open.before")!({ request: { agentId: "test", provider: "codex", metadata, env } }, context);
+await open();
 await toggle!({ agentId: "test", value: false }, context);
 assert.equal(metadata[DAYBREAK_KEY], false);
 assert.equal(metadata[PENDING_KEY], true);
@@ -59,7 +64,7 @@ assert.equal(isDaybreakUnsupported("Daybreak is not supported by this server"), 
 assert.equal(isDaybreakUnsupported("Network connection timed out"), false);
 agent.reload = async () => { calls.push("reload"); };
 metadata = { [DAYBREAK_KEY]: true };
-await hooks.get("agent.open.before")!({ request: { agentId: "test", provider: "codex", metadata } });
+await open();
 await hooks.get("agent.turn.after")!({ agent: { id: "test", provider: "codex", metadata }, outcome: { kind: "failed", error: { message: "Network connection timed out" } } }, context);
 assert.equal(metadata[DAYBREAK_KEY], true);
 await hooks.get("agent.turn.after")!({ agent: { id: "test", provider: "codex", metadata }, outcome: { kind: "failed", error: { message: supportError } } }, context);
@@ -74,6 +79,8 @@ agent.reload = async () => {
   calls.push("fallback reload");
 };
 await hooks.get("agent.close.after")!({ agent: { id: "test" } });
+metadata = { [DAYBREAK_KEY]: false };
+await open();
 await toggle!({ agentId: "test", value: true }, context);
 assert.equal(metadata[DAYBREAK_KEY], false);
 assert.equal(metadata[ERROR_KEY], supportError);

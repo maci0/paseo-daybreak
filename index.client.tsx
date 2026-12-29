@@ -1,7 +1,19 @@
 import { useEffect } from "react";
 import { useComposer, useRpc, type PluginClientContext } from "@getpaseo/plugin/client";
 import { Toggle } from "@getpaseo/plugin/client/ui";
-import { AGENT_KEY, DAYBREAK_KEY, PENDING_KEY, ERROR_KEY, enabled, toggleDaybreak } from "./shared/daybreak";
+import {
+  AGENT_KEY, DAYBREAK_KEY, ELIGIBLE_KEY, ERROR_KEY, LOGIN_REQUIRED, PENDING_KEY, UNSUPPORTED_MODELS_KEY,
+  enabled, toggleDaybreak,
+} from "./shared/daybreak";
+
+function unavailable(metadata: Readonly<Record<string, unknown>>, model: string | null) {
+  if (metadata[ELIGIBLE_KEY] !== true) return LOGIN_REQUIRED;
+  const unsupported = metadata[UNSUPPORTED_MODELS_KEY];
+  const slug = model?.split("/").pop()?.toLowerCase();
+  if (slug && Array.isArray(unsupported) && unsupported.some(id => typeof id === "string" && id.toLowerCase() === slug)) {
+    return "Daybreak is unavailable for this model.";
+  }
+}
 
 function Daybreak({ ensureLegacyIds }: { ensureLegacyIds(): void }) {
   const composer = useComposer();
@@ -14,14 +26,21 @@ function Daybreak({ ensureLegacyIds }: { ensureLegacyIds(): void }) {
     if (needsLegacyId) ensureLegacyIds();
   }, [ensureLegacyIds, needsLegacyId]);
   if (composer.agent.provider !== "codex") return null;
+  const { metadata, model } = composer.agent;
+  const draft = composer.context !== "agent";
+  const reason = draft ? undefined : unavailable(metadata, model);
   return (
     <Toggle
-      title={composer.agent.metadata[PENDING_KEY] === true ? "Daybreak (next turn)" : composer.agent.metadata[ERROR_KEY] ? "Daybreak (support not confirmed)" : "Daybreak"}
+      title={draft ? "Use Daybreak if eligible" : reason ? "Daybreak (unavailable)"
+        : metadata[PENDING_KEY] === true ? "Daybreak (next turn)"
+        : metadata[ERROR_KEY] ? "Daybreak (support not confirmed)" : "Daybreak"}
       icon="Sunrise"
-      value={enabled(composer.agent.metadata)}
-      disabled={composer.context === "agent" && typeof id !== "string"}
+      value={!reason && enabled(metadata)}
+      disabled={!!reason || (!draft && typeof id !== "string")}
       onValueChange={async ({ value }) => {
-        if (composer.context === "agent" && typeof id === "string") {
+        if (value && reason) throw new Error(reason);
+        if (!draft) {
+          if (typeof id !== "string") return;
           await toggle({ agentId: id, value });
         } else {
           await composer.setMetadata({ [DAYBREAK_KEY]: value });
@@ -67,7 +86,11 @@ export default function contribute(client: PluginClientContext) {
     async onSubmit({ agent, args, rpc }) {
       const argument = args.trim().toLowerCase();
       if (argument && argument !== "on" && argument !== "off") throw new Error("Use /daybreak on or /daybreak off.");
-      await rpc(toggleDaybreak, { agentId: agent.id, value: argument ? argument === "on" : !enabled(agent.metadata) });
+      const reason = unavailable(agent.metadata, agent.model);
+      const selected = agent.metadata[DAYBREAK_KEY] ?? !reason;
+      const value = argument ? argument === "on" : selected !== true;
+      if (value && reason) throw new Error(reason);
+      await rpc(toggleDaybreak, { agentId: agent.id, value });
     },
   });
   return () => { lifetime?.abort(); remove(); removeCommand(); };

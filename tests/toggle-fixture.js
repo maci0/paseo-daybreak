@@ -1,9 +1,11 @@
 import contribute from "../index.server";
-import { DAYBREAK_KEY } from "../shared/daybreak";
+import { sessionHome } from "./session";
+import { DAYBREAK_KEY, ELIGIBLE_KEY, UNSUPPORTED_MODELS_KEY } from "../shared/daybreak";
 
 export async function toggleFixture(implementation = contribute) {
   const calls = { refresh: 0, write: 0, reload: 0 };
-  const metadata = { [DAYBREAK_KEY]: true };
+  const { env } = sessionHome();
+  const metadata = { [DAYBREAK_KEY]: true, [ELIGIBLE_KEY]: true, [UNSUPPORTED_MODELS_KEY]: ["other"] };
   const hooks = new Map();
   let toggle;
   implementation({
@@ -11,8 +13,8 @@ export async function toggleFixture(implementation = contribute) {
     handle(_contract, handler) { toggle = handler; },
   });
   const onOpen = () => hooks.get("agent.open.before")({
-    request: { agentId: "fixture", provider: "codex", metadata, env: {} },
-  });
+    request: { agentId: "fixture", provider: "codex", metadata, env },
+  }, { paseo: { agents: { ref: () => agent } } });
   const agent = {
     metadata,
     status: "idle",
