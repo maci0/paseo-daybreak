@@ -1,20 +1,92 @@
+import { access, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { DAYBREAK_KEY, PENDING_KEY, ERROR_KEY, enabled, isDaybreakUnsupported, toggleDaybreak } from "./shared/daybreak";
+import { codexHome, eligibleSession } from "./server/auth.mts";
+import {
+  DAYBREAK_KEY, ELIGIBLE_KEY, ERROR_KEY, LOGIN_REQUIRED, PENDING_KEY, UNSUPPORTED_MODELS_KEY,
+  enabled, isDaybreakUnsupported, isHardwareKeyError, toggleDaybreak,
+} from "./shared/daybreak";
+
+type Session = Awaited<ReturnType<typeof eligibleSession>>;
+
+function eligibility(session: Session) {
+  return {
+    [ELIGIBLE_KEY]: session !== null,
+    [UNSUPPORTED_MODELS_KEY]: session?.unsupportedModels.length ? session.unsupportedModels : null,
+  };
+}
 
 export default function contribute(server: PluginServerContext) {
-  const changing = new Set<string>();
-  const applied = new Map<string, boolean>();
+  const changing = new Map<string, Promise<void>>();
+  const applied = new Map<string, { home: string | null; login?: string; value: boolean }>();
+  const rejected = new Set<string>();
+  // Older hosts lack a plugin data directory. Keep the denial in memory there.
+  const { dataDir } = server as PluginServerContext & { dataDir?: string };
+
+  async function change(agentId: string, run: () => Promise<void>) {
+    const previous = changing.get(agentId);
+    const next = previous ? previous.then(run, run) : run();
+    changing.set(agentId, next);
+    try {
+      await next;
+    } finally {
+      if (changing.get(agentId) === next) changing.delete(agentId);
+    }
+  }
+
+  async function check(home: string | null) {
+    const session = await eligibleSession(home);
+    if (!session) return null;
+    if (dataDir) {
+      try {
+        await access(join(dataDir, "denied-" + session.login));
+        return null;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+      }
+    }
+    return rejected.has(session.login) ? null : session;
+  }
+
+  async function stillEligible(agentId: string) {
+    const live = applied.get(agentId);
+    if (!live?.login) return false;
+    const session = await check(live.home);
+    return session?.login === live.login && applied.get(agentId) === live;
+  }
+
+  async function fallback(agentId: string, message: string) {
+    if (isHardwareKeyError(message)) {
+      const login = applied.get(agentId)?.login;
+      if (login && !rejected.has(login)) {
+        rejected.add(login);
+        if (dataDir) {
+          await writeFile(join(dataDir, "denied-" + login), "", { flag: "wx", mode: 0o600 })
+            .catch(() => console.error("Could not persist Daybreak login refusal"));
+        }
+      }
+      return { ...eligibility(null), [DAYBREAK_KEY]: false, [ERROR_KEY]: LOGIN_REQUIRED };
+    }
+    if (isDaybreakUnsupported(message)) return { [DAYBREAK_KEY]: false, [ERROR_KEY]: message };
+    return null;
+  }
 
   async function applyPending(agentId: string, paseo: PluginHandlerContext["paseo"]) {
     const agent = paseo.agents.ref(agentId);
     await agent.refresh();
     if (agent.metadata?.[PENDING_KEY] !== true || agent.status === "running" || agent.status === "initializing") return;
-    if (applied.get(agentId) !== enabled(agent.metadata)) {
+    let value = enabled(agent.metadata);
+    if (value && !(await stillEligible(agentId))) {
+      await agent.setMetadata({ ...eligibility(null), [DAYBREAK_KEY]: false, [ERROR_KEY]: LOGIN_REQUIRED });
+      value = false;
+    }
+    if (applied.get(agentId)?.value !== value) {
       try {
         await agent.reload();
       } catch (error) {
-        if (error instanceof Error && isDaybreakUnsupported(error.message) && enabled(agent.metadata ?? {})) {
-          await agent.setMetadata({ [DAYBREAK_KEY]: false, [ERROR_KEY]: error.message });
+        const patch = value && error instanceof Error && await fallback(agentId, error.message);
+        if (patch) {
+          await agent.setMetadata(patch);
           await agent.reload();
         } else {
           if (error instanceof Error && error.message.includes("thread/items/list is not supported yet")) {
@@ -29,59 +101,71 @@ export default function contribute(server: PluginServerContext) {
 
   server.addHook("agent.create.before", async ({ request }) => {
     if (request.config.provider !== "codex") return request;
-    return { ...request, metadata: { ...request.metadata, [DAYBREAK_KEY]: enabled(request.metadata ?? {}) } };
-  });
-
-  server.addHook("agent.open.before", async ({ request }) => {
-    if (request.provider !== "codex") return;
-    const value = enabled(request.metadata);
-    applied.set(request.agentId, value);
+    const session = await check(codexHome({ ...process.env, ...request.env }));
     return {
       ...request,
-      env: { ...request.env, PASEO_DAYBREAK: String(value) },
+      metadata: {
+        ...request.metadata, ...eligibility(session),
+        [DAYBREAK_KEY]: !!session && enabled(request.metadata ?? {}),
+      },
+    };
+  });
+
+  server.addHook("agent.open.before", async ({ request }, { paseo }) => {
+    if (request.provider !== "codex") return;
+    const home = codexHome({ ...process.env, ...request.env });
+    const session = request.purpose === "history" ? null : await check(home);
+    const login = enabled(request.metadata) ? session?.login : undefined;
+    if (request.purpose !== "history") {
+      applied.set(request.agentId, { home, login: session?.login, value: !!login });
+      const patch = eligibility(session);
+      if (request.metadata[ELIGIBLE_KEY] !== patch[ELIGIBLE_KEY] ||
+          JSON.stringify(request.metadata[UNSUPPORTED_MODELS_KEY] ?? null) !== JSON.stringify(patch[UNSUPPORTED_MODELS_KEY])) {
+        // Paseo holds the agent lock until this hook returns.
+        void paseo.agents.ref(request.agentId).setMetadata(patch)
+          .catch(() => console.error("Could not update Daybreak eligibility"));
+      }
+    }
+    return {
+      ...request,
+      env: { ...request.env, PASEO_DAYBREAK: String(!!login), PASEO_DAYBREAK_LOGIN: login ?? "" },
     };
   });
 
   server.handle(toggleDaybreak, async ({ agentId, value }, { paseo }) => {
     if (changing.has(agentId)) throw new Error("Daybreak is already changing for this chat.");
-    changing.add(agentId);
-    try {
+    await change(agentId, async () => {
       const agent = paseo.agents.ref(agentId);
       await agent.refresh();
       const current = agent.current();
       if (current?.provider !== "codex") throw new Error("Daybreak requires Codex.");
       const metadata = current.metadata;
+      if (value && !(await stillEligible(agentId))) {
+        await agent.setMetadata(eligibility(null));
+        throw new Error(LOGIN_REQUIRED);
+      }
       if (
         metadata?.[DAYBREAK_KEY] === value &&
         metadata[PENDING_KEY] == null &&
         metadata[ERROR_KEY] == null &&
-        applied.get(agentId) === value
-      ) return {};
+        applied.get(agentId)?.value === value
+      ) return;
       await agent.setMetadata({ [DAYBREAK_KEY]: value, [PENDING_KEY]: true, [ERROR_KEY]: null });
-      // Running turns keep their process; the turn-end hook applies the latest saved choice.
+      // Running turns keep their process. The turn-end hook applies the latest saved choice.
       await applyPending(agentId, paseo);
-      return {};
-    } finally {
-      changing.delete(agentId);
-    }
+    });
+    return {};
   });
 
   server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
-    if (agent.provider !== "codex" || changing.has(agent.id)) return;
-    const unsupported = outcome.kind === "failed" && isDaybreakUnsupported(outcome.error.message);
-    if (!unsupported && agent.metadata[PENDING_KEY] !== true) return;
-    changing.add(agent.id);
-    try {
-      if (unsupported) {
-        await paseo.agents.ref(agent.id).setMetadata({
-          [DAYBREAK_KEY]: false, [PENDING_KEY]: true,
-          [ERROR_KEY]: outcome.kind === "failed" ? outcome.error.message : null,
-        });
-      }
+    if (agent.provider !== "codex") return;
+    // Revoke the login immediately, then apply the fallback after any concurrent toggle.
+    const patch = outcome.kind === "failed" && await fallback(agent.id, outcome.error.message);
+    if (!patch && agent.metadata[PENDING_KEY] !== true) return;
+    await change(agent.id, async () => {
+      if (patch) await paseo.agents.ref(agent.id).setMetadata({ ...patch, [PENDING_KEY]: true });
       await applyPending(agent.id, paseo);
-    } finally {
-      changing.delete(agent.id);
-    }
+    });
   });
 
   server.addHook("agent.close.after", async ({ agent }) => { applied.delete(agent.id); });
