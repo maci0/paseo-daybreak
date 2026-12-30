@@ -2,8 +2,8 @@ import contribute from "../index.server";
 import { sessionHome } from "./session";
 import { DAYBREAK_KEY, ELIGIBLE_KEY, UNSUPPORTED_MODELS_KEY } from "../shared/daybreak";
 
-export async function toggleFixture(implementation = contribute) {
-  const calls = { refresh: 0, write: 0, reload: 0 };
+export async function toggleFixture(implementation = contribute, options = {}) {
+  const calls = { refresh: 0, write: 0, reload: 0, reloadOptions: [] };
   const { env } = sessionHome();
   const metadata = { [DAYBREAK_KEY]: true, [ELIGIBLE_KEY]: true, [UNSUPPORTED_MODELS_KEY]: ["other"] };
   const hooks = new Map();
@@ -27,10 +27,26 @@ export async function toggleFixture(implementation = contribute) {
         else metadata[key] = value;
       }
     },
-    async reload() { calls.reload++; await onOpen(); },
+    async reload(reloadOptions) {
+      calls.reload++;
+      calls.reloadOptions.push(reloadOptions);
+      if (options.onReload) {
+        const result = await options.onReload(reloadOptions, agent);
+        if (result === "skip") return;
+      }
+      await onOpen();
+    },
   };
   await onOpen();
-  return { calls, agent, toggle: (value) => toggle({ agentId: "fixture", value }, {
-    paseo: { agents: { ref: () => agent } },
-  }) };
+  const paseo = { agents: { ref: () => agent } };
+  return {
+    calls,
+    agent,
+    toggle: (value) => toggle({ agentId: "fixture", value }, { paseo }),
+    endTurn: (outcome = { kind: "completed" }) =>
+      hooks.get("agent.turn.after")(
+        { agent: { id: "fixture", provider: "codex", metadata }, outcome },
+        { paseo },
+      ),
+  };
 }
