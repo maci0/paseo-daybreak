@@ -9,6 +9,30 @@ import {
 
 type Session = Awaited<ReturnType<typeof eligibleSession>>;
 
+function isAgentBusyError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "agent_busy";
+}
+
+function isReloadOnlyIfIdleUnsupported(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const candidate = error as { name?: unknown; feature?: unknown };
+  return (
+    candidate.feature === "reloadAgentOnlyIfIdle" ||
+    (candidate.name === "HostFeatureUnsupportedError" &&
+      (candidate.feature === undefined || candidate.feature === "reloadAgentOnlyIfIdle"))
+  );
+}
+
+async function reloadOnlyIfIdle(agent: ReturnType<PluginHandlerContext["paseo"]["agents"]["ref"]>): Promise<void> {
+  const reload = agent.reload.bind(agent) as (options?: { onlyIfIdle?: boolean }) => Promise<unknown>;
+  try {
+    await reload({ onlyIfIdle: true });
+  } catch (error) {
+    if (!isReloadOnlyIfIdleUnsupported(error)) throw error;
+    await agent.reload();
+  }
+}
+
 function eligibility(session: Session) {
   return {
     [ELIGIBLE_KEY]: session !== null,
@@ -82,12 +106,18 @@ export default function contribute(server: PluginServerContext) {
     }
     if (applied.get(agentId)?.value !== value) {
       try {
-        await agent.reload();
+        await reloadOnlyIfIdle(agent);
       } catch (error) {
+        if (isAgentBusyError(error)) return;
         const patch = value && error instanceof Error && await fallback(agentId, error.message);
         if (patch) {
           await agent.setMetadata(patch);
-          await agent.reload();
+          try {
+            await reloadOnlyIfIdle(agent);
+          } catch (retryError) {
+            if (isAgentBusyError(retryError)) return;
+            throw retryError;
+          }
         } else {
           if (error instanceof Error && error.message.includes("thread/items/list is not supported yet")) {
             throw new Error("Daybreak was saved, but this Codex version cannot reopen an empty chat. Send its first message, then retry the toggle.");
