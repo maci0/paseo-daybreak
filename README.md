@@ -7,6 +7,8 @@
 
 Adds a Daybreak toggle to the Codex composer and remembers the choice for each chat. See [OVERVIEW.md](OVERVIEW.md) for behavior and compatibility.
 
+![Daybreak enabled in the composer for an offline sync conversation](assets/screenshot-composer.png)
+
 ## Setup
 
 Install the plugin on the daemon host:
