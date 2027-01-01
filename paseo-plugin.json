@@ -1,7 +1,7 @@
 {
   "id": "paseo-daybreak",
   "icon": "assets/icon.png",
-  "media": [],
+  "media": ["assets/screenshot-composer.png"],
   "managerActions": {
     "daybreak.toggle": { "description": "Turn Daybreak on or off for one Codex chat." }
   },
